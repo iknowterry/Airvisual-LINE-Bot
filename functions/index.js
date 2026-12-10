@@ -253,8 +253,9 @@ async function handleEvent(event) {
   if (event.type === "message" && event.message?.type === "location") {
     return handleLocation(event);
   }
-  // Answer other messages and new friends with a "send location" button.
-  if ((event.type === "message" || event.type === "follow") && event.replyToken) {
+  // In one-on-one chats, answer other messages and new friends with a "send location" button.
+  // Groups and rooms only get a reply when someone shares a location, so the bot never spams them.
+  if ((event.type === "message" || event.type === "follow") && event.replyToken && event.source?.type === "user") {
     return handlePrompt(event);
   }
 }
