@@ -1,236 +1,281 @@
 const functions = require("firebase-functions/v1");
 const axios = require("axios");
+const crypto = require("crypto");
 
-// Initialize dotenv to access variables from .env during local development
-// Firebase handles environment variables slightly differently during deployment (v1 vs v2)
-// but for Node 22+ local emulators, standard process.env is best practice.
-require('dotenv').config();
+// Loads functions/.env for local runs; the Firebase CLI also loads it on deploy.
+require("dotenv").config();
 
 const AIRQUALITY_APIKEY = process.env.AIRQUALITY_APIKEY;
-const LINE_MESSAGING_API = process.env.LINE_MESSAGING_API;
-const LINE_UID = process.env.LINE_UID;
+const LINE_MESSAGING_API = process.env.LINE_MESSAGING_API || "https://api.line.me/v2/bot/message";
+const LINE_CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET;
 const LINE_HEADER = {
   "Content-Type": "application/json",
   Authorization: process.env.LINE_HEADER_AUTHORIZATION
 };
 
-// Loading animation function
-async function startLoading(userId) {
+// LINE reply tokens are short-lived, so never wait long on an outside API.
+const HTTP_TIMEOUT_MS = 8000;
+
+// Quick reply button that opens LINE's location picker.
+const LOCATION_QUICK_REPLY = {
+  items: [{ type: "action", action: { type: "location", label: "📍 Check again" } }]
+};
+
+// US EPA AQI bands. `max` is inclusive.
+const AQI_LEVELS = [
+  {
+    max: 50, level: "Good", bgColor: "#a8e05f", badgeText: "#1f1f1f",
+    maskUrl: "https://ipgu.net/mask/ic-face-green.png",
+    advice: "Air quality is great. Enjoy your time outdoors."
+  },
+  {
+    max: 100, level: "Moderate", bgColor: "#fdd74b", badgeText: "#1f1f1f",
+    maskUrl: "https://ipgu.net/mask/ic-face-yellow.png",
+    advice: "Air is acceptable. Unusually sensitive people should limit long outdoor activity."
+  },
+  {
+    max: 150, level: "Unhealthy for Sensitive Groups", bgColor: "#fe9b57", badgeText: "#1f1f1f",
+    maskUrl: "https://ipgu.net/mask/ic-face-orange.png",
+    advice: "Children, older adults and people with asthma should reduce time outdoors."
+  },
+  {
+    max: 200, level: "Unhealthy", bgColor: "#fe6a69", badgeText: "#1f1f1f",
+    maskUrl: "https://ipgu.net/mask/ic-face-red.png",
+    advice: "Wear an N95 mask outdoors and keep windows closed. Run an air purifier if you have one."
+  },
+  {
+    max: 300, level: "Very Unhealthy", bgColor: "#a97abc", badgeText: "#ffffff",
+    maskUrl: "https://ipgu.net/mask/ic-face-purple.png",
+    advice: "Avoid outdoor activity. Wear an N95 mask if you must go out."
+  },
+  {
+    max: Infinity, level: "Hazardous", bgColor: "#a87383", badgeText: "#ffffff",
+    maskUrl: "https://ipgu.net/mask/ic-face-purple.png",
+    advice: "Health alert: stay indoors with windows closed and an air purifier running."
+  }
+];
+
+const POLLUTANT_NAMES = { p2: "PM2.5", p1: "PM10", o3: "Ozone", n2: "NO₂", s2: "SO₂", co: "CO" };
+
+// AirVisual weather codes ("01d", "10n", ...) mapped to emoji. Emoji always render in LINE,
+// unlike the remote icon images, which failed to load.
+const WEATHER_EMOJI = {
+  "01d": "☀️", "01n": "🌙", "02": "⛅", "03": "☁️", "04": "☁️",
+  "09": "🌧️", "10": "🌦️", "11": "⛈️", "13": "❄️", "50": "🌫️"
+};
+
+function getAqiLevel(aqi) {
+  return AQI_LEVELS.find((band) => aqi <= band.max);
+}
+
+function getWeatherEmoji(code = "") {
+  return WEATHER_EMOJI[code] || WEATHER_EMOJI[code.slice(0, 2)] || "🌡️";
+}
+
+function formatTime(isoTimestamp) {
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" });
+}
+
+// Checks that a request really came from LINE.
+function isValidSignature(req) {
+  if (!LINE_CHANNEL_SECRET) {
+    // Only the local emulator may run without a secret; deployed functions reject everything.
+    if (process.env.FUNCTIONS_EMULATOR === "true") {
+      console.warn("LINE_CHANNEL_SECRET is not set: skipping signature check in the emulator.");
+      return true;
+    }
+    console.error("LINE_CHANNEL_SECRET is not set: rejecting request.");
+    return false;
+  }
+  const signature = req.get("x-line-signature");
+  if (!signature || !req.rawBody) return false;
+  const expected = crypto.createHmac("sha256", LINE_CHANNEL_SECRET).update(req.rawBody).digest();
+  const received = Buffer.from(signature, "base64");
+  return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+}
+
+async function startLoading(source) {
+  // The loading animation only works in one-on-one chats.
+  if (source?.type !== "user") return;
   try {
-    await axios({
-      method: "POST",
-      url: "https://api.line.me/v2/bot/chat/loading/start",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: LINE_HEADER.Authorization
-      },
-      data: { // Axios uses 'data' instead of 'json' for the body payload
-        chatId: userId,
-        loadingSeconds: 20 // Maximum 60 seconds
-      }
-    });
+    await axios.post(
+      "https://api.line.me/v2/bot/chat/loading/start",
+      { chatId: source.userId, loadingSeconds: 20 },
+      { headers: LINE_HEADER, timeout: HTTP_TIMEOUT_MS }
+    );
   } catch (error) {
-    console.error('Loading animation error:', error.response?.data || error.message);
+    console.error("Loading animation error:", error.response?.data || error.message);
+  }
+}
+
+async function reply(replyToken, messages) {
+  await axios.post(
+    `${LINE_MESSAGING_API}/reply`,
+    { replyToken, messages },
+    { headers: LINE_HEADER, timeout: HTTP_TIMEOUT_MS }
+  );
+}
+
+async function fetchNearestCity(latitude, longitude) {
+  const response = await axios.get("https://api.airvisual.com/v2/nearest_city", {
+    params: { lat: latitude, lon: longitude, key: AIRQUALITY_APIKEY },
+    timeout: HTTP_TIMEOUT_MS
+  });
+  return response.data.data;
+}
+
+function buildAqiMessage(data) {
+  const { city, state, country } = data;
+  const aqi = data.current.pollution.aqius;
+  const pollutant = POLLUTANT_NAMES[data.current.pollution.mainus] || "";
+  const { tp: temperature, hu: humidity, ws: wind, ic: weatherCode } = data.current.weather;
+  const band = getAqiLevel(aqi);
+  const updated = formatTime(data.current.pollution.ts);
+
+  const subtitle = [state, country].filter((part) => part && part !== city).join(", ");
+  const details = [pollutant, `💧${humidity}%`, `💨${wind} m/s`].filter(Boolean).join(" · ");
+
+  const bubble = {
+    type: "bubble",
+    body: {
+      type: "box",
+      layout: "vertical",
+      paddingAll: "20px",
+      contents: [
+        {
+          type: "box",
+          layout: "horizontal",
+          alignItems: "center",
+          contents: [
+            {
+              type: "box",
+              layout: "vertical",
+              flex: 1,
+              contents: [
+                { type: "text", text: city, weight: "bold", size: "xl", color: "#1f1f1f", wrap: true },
+                ...(subtitle ? [{ type: "text", text: subtitle, size: "xs", color: "#8a8a8a", wrap: true }] : [])
+              ]
+            },
+            {
+              type: "text",
+              text: `${getWeatherEmoji(weatherCode)} ${temperature}°C`,
+              size: "lg",
+              color: "#1f1f1f",
+              flex: 0,
+              margin: "md"
+            }
+          ]
+        },
+        {
+          type: "box",
+          layout: "horizontal",
+          margin: "xl",
+          paddingAll: "16px",
+          cornerRadius: "12px",
+          backgroundColor: band.bgColor,
+          alignItems: "center",
+          contents: [
+            { type: "image", url: band.maskUrl, size: "64px", flex: 0 },
+            {
+              type: "box",
+              layout: "vertical",
+              paddingStart: "16px",
+              contents: [
+                { type: "text", text: `${aqi}`, size: "4xl", weight: "bold", color: band.badgeText },
+                { type: "text", text: `US AQI · ${band.level}`, size: "sm", color: band.badgeText, wrap: true }
+              ]
+            }
+          ]
+        },
+        { type: "text", text: band.advice, size: "sm", color: "#555555", wrap: true, margin: "lg" },
+        { type: "separator", margin: "lg" },
+        {
+          type: "box",
+          layout: "horizontal",
+          margin: "md",
+          contents: [
+            { type: "text", text: details, size: "xxs", color: "#8a8a8a", flex: 3, wrap: true },
+            ...(updated
+              ? [{ type: "text", text: `Updated ${updated}`, size: "xxs", color: "#8a8a8a", align: "end", flex: 2 }]
+              : [])
+          ]
+        }
+      ]
+    }
+  };
+
+  return {
+    type: "flex",
+    altText: `${city} · AQI ${aqi} · ${band.level}`,
+    contents: bubble,
+    quickReply: LOCATION_QUICK_REPLY
+  };
+}
+
+async function handleLocation(event) {
+  const { latitude, longitude } = event.message;
+  try {
+    const [data] = await Promise.all([fetchNearestCity(latitude, longitude), startLoading(event.source)]);
+    const message = buildAqiMessage(data);
+    console.log("Serving AQI:", latitude, longitude, data.city, data.current.pollution.aqius);
+    await reply(event.replyToken, [message]);
+  } catch (error) {
+    console.error("AQI request failed:", error.response?.data || error.message);
+    try {
+      await reply(event.replyToken, [{
+        type: "text",
+        text: "Sorry, I couldn't get air quality for that spot right now. Please try again in a moment.",
+        quickReply: LOCATION_QUICK_REPLY
+      }]);
+    } catch (replyError) {
+      console.error("Fallback reply failed:", replyError.response?.data || replyError.message);
+    }
+  }
+}
+
+async function handlePrompt(event) {
+  try {
+    await reply(event.replyToken, [{
+      type: "text",
+      text: "Send me your location and I'll check the air quality there.",
+      quickReply: {
+        items: [{ type: "action", action: { type: "location", label: "📍 Send location" } }]
+      }
+    }]);
+  } catch (error) {
+    console.error("Prompt reply failed:", error.response?.data || error.message);
+  }
+}
+
+async function handleEvent(event) {
+  if (event.type === "message" && event.message?.type === "location") {
+    return handleLocation(event);
+  }
+  // Answer other messages and new friends with a "send location" button.
+  if ((event.type === "message" || event.type === "follow") && event.replyToken) {
+    return handlePrompt(event);
   }
 }
 
 exports.LineBotReply = functions.region("asia-east2").https.onRequest(async (req, res) => {
-  try {
-    if (req.body.events && req.body.events[0].message.type === "location") {
-      const userId = req.body.events[0].source.userId;
-      let replyToken = req.body.events[0].replyToken;
-      let latitude = req.body.events[0].message.latitude;
-      let longitude = req.body.events[0].message.longitude;
-
-      // Start loading animation
-      await startLoading(userId);
-
-      try {
-        const response = await axios({
-          method: `GET`,
-          url: `https://api.airvisual.com/v2/nearest_city?lat=${latitude}&lon=${longitude}&key=${AIRQUALITY_APIKEY}`,
-        });
-
-        // Axios places the JSON response inside the `.data` wrapper. 
-        // The Airvisual API also returns the info inside a `data` object.
-        const airvisualData = response.data.data;
-        const city = airvisualData.city;
-        const state = airvisualData.state;
-        const country = airvisualData.country;
-        const AQI = airvisualData.current.pollution.aqius;
-        const temperature = airvisualData.current.weather.tp;
-        const weatherIcon = airvisualData.current.weather.ic;
-
-        var level;
-        var bgColor;
-        var textColor;
-        var maskUrl;
-        var weatherIconUrl;
-
-        switch (weatherIcon) {
-          case "01d": weatherIconUrl = "https://airvisual.com/images/01d.png"; break;
-          case "01n": weatherIconUrl = "https://airvisual.com/images/01n.png"; break;
-          case "02d": weatherIconUrl = "https://airvisual.com/images/02d.png"; break;
-          case "02n": weatherIconUrl = "https://airvisual.com/images/02n.png"; break;
-          case "03d": weatherIconUrl = "https://airvisual.com/images/03d.png"; break;
-          case "03n": weatherIconUrl = "https://airvisual.com/images/03n.png"; break;
-          case "04d": weatherIconUrl = "https://airvisual.com/images/04d.png"; break;
-          case "09d": weatherIconUrl = "https://airvisual.com/images/09d.png"; break;
-          case "10d": weatherIconUrl = "https://airvisual.com/images/10d.png"; break;
-          case "10n": weatherIconUrl = "https://airvisual.com/images/10n.png"; break;
-          case "11d": weatherIconUrl = "https://airvisual.com/images/11d.png"; break;
-          case "13d": weatherIconUrl = "https://airvisual.com/images/13d.png"; break;
-          case "50d": weatherIconUrl = "https://airvisual.com/images/50d.png"; break;
-          default: weatherIconUrl = "https://airvisual.com/images/default.png"; break;
-        }
-        console.log(latitude, longitude, city, state, country, AQI, level);
-
-        if (AQI < 50) {
-          level = "Good";
-          bgColor = "#a8e05f";
-          textColor = "#718b3A";
-          maskUrl = "https://ipgu.net/mask/ic-face-green.png";
-        } else if (AQI < 100) {
-          level = "Moderate";
-          bgColor = "#fdd74b";
-          textColor = "#a57f23";
-          maskUrl = "https://ipgu.net/mask/ic-face-yellow.png";
-        } else if (AQI < 150) {
-          level = "Unhealthy for Sensitive Groups";
-          bgColor = "#fe9b57";
-          textColor = "#b25826";
-          maskUrl = "https://ipgu.net/mask/ic-face-orange.png";
-        } else if (AQI < 200) {
-          level = "Unhealthy";
-          bgColor = "#fe6a69";
-          textColor = "#af2c3b";
-          maskUrl = "https://ipgu.net/mask/ic-face-red.png";
-        } else if (AQI < 300) {
-          level = "Very Unhealthy";
-          bgColor = "#a97abc";
-          textColor = "#634675";
-          maskUrl = "https://ipgu.net/mask/ic-face-purple.png";
-        } else {
-          level = "Hazardous";
-          bgColor = "#a87383";
-          textColor = "#683e51";
-          maskUrl = "https://ipgu.net/mask/ic-face-purple.png";
-        }
-
-        console.log("Serving request for Location:", latitude, longitude, city, state, country, AQI, level);
-
-        const message = {
-          type: "bubble",
-          header: {
-            type: "box",
-            layout: "horizontal",
-            contents: [
-              {
-                type: "text",
-                text: city,
-                color: "#414141",
-                gravity: "center",
-                size: "xl",
-                wrap: true,
-                flex: 3
-              },
-              {
-                type: "image",
-                url: weatherIconUrl,
-                size: "xs",
-                flex: 1
-              },
-              {
-                type: "text",
-                text: `${temperature} °C`,
-                color: "#414141",
-                size: "lg",
-                align: "end",
-                gravity: "center",
-                flex: 1
-              }
-            ]
-          },
-          body: {
-            type: "box",
-            layout: "vertical",
-            contents: [
-              {
-                type: "box",
-                layout: "horizontal",
-                contents: [
-                  {
-                    type: "image",
-                    url: maskUrl,
-                    size: "xxl",
-                    align: "start"
-                  },
-                  {
-                    type: "text",
-                    text: level,
-                    wrap: true,
-                    size: "xl",
-                    color: textColor,
-                    gravity: "center"
-                  }
-                ],
-                margin: "xxl"
-              },
-              {
-                type: "box",
-                layout: "baseline",
-                contents: [
-                  {
-                    type: "text",
-                    text: `${AQI}`,
-                    color: textColor,
-                    size: "5xl",
-                    align: "center"
-                  },
-                  {
-                    type: "text",
-                    text: "US AQI",
-                    color: textColor,
-                    size: "xs",
-                    margin: "sm"
-                  }
-                ]
-              }
-            ]
-          },
-          styles: {
-            body: {
-              backgroundColor: bgColor
-            }
-          }
-        };
-
-        // Reply to LINE
-        await axios({
-          method: `POST`,
-          url: `${LINE_MESSAGING_API}/reply`,
-          headers: LINE_HEADER,
-          data: {
-            replyToken: replyToken,
-            messages: [
-              {
-                type: "flex",
-                altText: "Current AQI Report",
-                contents: message
-              }
-            ]
-          }
-        });
-
-      } catch (err) {
-        console.error("Error communicating with external API:", err.response?.data || err.message);
-      }
-    }
-
-    // Always return a 200 OK so LINE isn't stuck waiting
-    res.status(200).send("OK");
-  } catch (error) {
-    console.error('Core function failed:', error);
-    res.status(500).send("Internal Server Error");
+  if (req.method !== "POST") {
+    res.status(405).send("Method Not Allowed");
+    return;
   }
+  if (!isValidSignature(req)) {
+    res.status(401).send("Invalid signature");
+    return;
+  }
+
+  const events = Array.isArray(req.body?.events) ? req.body.events : [];
+  // Each handler catches its own errors, so one bad event can't block the others.
+  await Promise.allSettled(events.map(handleEvent));
+
+  // Always return 200 so LINE doesn't retry or flag the webhook.
+  res.status(200).send("OK");
 });
+
+// Exposed for local tests.
+exports._internal = { buildAqiMessage, getAqiLevel, getWeatherEmoji, isValidSignature };

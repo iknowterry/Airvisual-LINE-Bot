@@ -1,11 +1,13 @@
 # AirVisual LINE Bot
 
-A Telegram/LINE bot running on Firebase Cloud Functions that responds with real-time Air Quality Index (AQI) reports when users send their location. It integrates the [AirVisual API](https://www.iqair.com/air-pollution-data-api) and the [LINE Messaging API](https://developers.line.biz/en/docs/messaging-api/).
+A LINE bot running on Firebase Cloud Functions that responds with real-time Air Quality Index (AQI) reports when users send their location. It integrates the [AirVisual API](https://www.iqair.com/air-pollution-data-api) and the [LINE Messaging API](https://developers.line.biz/en/docs/messaging-api/).
 
 ## Features
 - Receive user location via LINE.
 - Fetch the nearest city's AQI and Weather using AirVisual.
-- Returns a rich, dynamic Flex Message bubble with dynamic colors depending on the danger level.
+- Returns a Flex Message card with the AQI level, a health tip, main pollutant, humidity, wind and update time.
+- Adds a "Check again" quick reply button, and prompts users who send text to share their location.
+- Verifies the `x-line-signature` header so only LINE can call the webhook.
 
 ## Prerequisites
 - [Node.js](https://nodejs.org/) (v22 or higher)
@@ -38,8 +40,8 @@ cp .env.example .env
 ```env
 AIRQUALITY_APIKEY="your-airvisual-api-key"
 LINE_MESSAGING_API="https://api.line.me/v2/bot/message"
-LINE_UID="your-line-uid" # Usually found in LINE Developers Console
 LINE_HEADER_AUTHORIZATION="Bearer your-line-channel-access-token"
+LINE_CHANNEL_SECRET="your-line-channel-secret" # Basic settings tab in LINE Developers Console
 ```
 
 *Note: Your `.env` file is excluded from Git tracking to protect your sensitive data.*
@@ -56,7 +58,7 @@ After deployment, take the generated Function URL (e.g., `https://asia-east2-you
 ## How to Use
 1. Add the bot as a friend on LINE.
 2. In the chat room, click the "+" menu and send your current **Location**.
-3. The bot will reply with a detailed card showing the city name, temperature, and AQI severity level.
+3. The bot will reply with a card showing the city, temperature, AQI level and a health tip. Tap **Check again** to refresh.
 
 ## Author
 - **iKnowTerry** (<gm@terry.gg>)
