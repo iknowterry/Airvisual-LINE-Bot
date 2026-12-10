@@ -212,8 +212,9 @@ function buildAqiMessage(data) {
     },
     footer: {
       type: "box",
-      layout: "horizontal",
-      spacing: "sm",
+      // Stacked so the location button gets the full card width and its label fits on small phones.
+      layout: "vertical",
+      spacing: "xs",
       paddingAll: "12px",
       contents: [
         {
@@ -221,14 +222,13 @@ function buildAqiMessage(data) {
           style: "primary",
           color: "#06c755",
           height: "sm",
-          flex: 3,
           action: { type: "uri", label: "📍 Check your location", uri: SHARE_LOCATION_URI }
         },
         {
           type: "button",
-          style: "secondary",
+          style: "link",
+          color: "#06c755",
           height: "sm",
-          flex: 2,
           action: { type: "uri", label: "Share", uri: `https://line.me/R/share?text=${encodeURIComponent(shareText)}` }
         }
       ]
