@@ -19,7 +19,7 @@ A LINE bot running on Firebase Cloud Functions that responds with real-time Air 
 
 1. Clone this repository:
 ```bash
-git clone https://github.com/yourusername/Airvisual-LINE-Bot.git
+git clone https://github.com/iknowterry/Airvisual-LINE-Bot.git
 cd Airvisual-LINE-Bot
 ```
 
