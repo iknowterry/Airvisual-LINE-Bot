@@ -6,7 +6,7 @@ A LINE bot running on Firebase Cloud Functions that responds with real-time Air 
 - Receive user location via LINE.
 - Fetch the nearest city's AQI and Weather using AirVisual.
 - Returns a Flex Message card with the AQI level, a health tip, main pollutant, humidity, wind and update time.
-- Adds a "Check again" quick reply button, and prompts users who send text to share their location.
+- Adds "Check your location" and "Share" buttons to the card, and prompts users who send text in one-on-one chats to share their location.
 - Verifies the `x-line-signature` header so only LINE can call the webhook.
 
 ## Prerequisites
@@ -58,7 +58,7 @@ After deployment, take the generated Function URL (e.g., `https://asia-east2-you
 ## How to Use
 1. Add the bot as a friend on LINE.
 2. In the chat room, click the "+" menu and send your current **Location**.
-3. The bot will reply with a card showing the city, temperature, AQI level and a health tip. Tap **Check again** to refresh.
+3. The bot will reply with a card showing the city, temperature, AQI level and a health tip. Tap **Check your location** to refresh, or **Share** to send the result to friends.
 
 ## Author
 - **iKnowTerry** (<gm@terry.gg>)

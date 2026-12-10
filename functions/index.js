@@ -16,9 +16,13 @@ const LINE_HEADER = {
 // LINE reply tokens are short-lived, so never wait long on an outside API.
 const HTTP_TIMEOUT_MS = 8000;
 
-// Quick reply button that opens LINE's location picker.
+// LINE link that opens the "share location" screen and sends the location to the current chat.
+// Flex buttons can't use the `location` action (quick reply only), so the card uses this instead.
+const SHARE_LOCATION_URI = "https://line.me/R/nv/location/";
+
+// Quick reply button that opens LINE's location picker. Used only in one-on-one chats.
 const LOCATION_QUICK_REPLY = {
-  items: [{ type: "action", action: { type: "location", label: "📍 Check again" } }]
+  items: [{ type: "action", action: { type: "location", label: "📍 Check location" } }]
 };
 
 // US EPA AQI bands. `max` is inclusive.
@@ -135,6 +139,8 @@ function buildAqiMessage(data) {
   const updated = formatTime(data.current.pollution.ts);
 
   const subtitle = [state, country].filter((part) => part && part !== city).join(", ");
+  const summary = `${city} · AQI ${aqi} · ${band.level}`;
+  const shareText = `Air quality in ${city}: US AQI ${aqi} (${band.level}). ${band.advice}`;
   const details = [pollutant, `💧${humidity}%`, `💨${wind} m/s`].filter(Boolean).join(" · ");
 
   const bubble = {
@@ -203,14 +209,36 @@ function buildAqiMessage(data) {
           ]
         }
       ]
+    },
+    footer: {
+      type: "box",
+      layout: "horizontal",
+      spacing: "sm",
+      paddingAll: "12px",
+      contents: [
+        {
+          type: "button",
+          style: "primary",
+          color: "#06c755",
+          height: "sm",
+          flex: 3,
+          action: { type: "uri", label: "📍 Check your location", uri: SHARE_LOCATION_URI }
+        },
+        {
+          type: "button",
+          style: "secondary",
+          height: "sm",
+          flex: 2,
+          action: { type: "uri", label: "Share", uri: `https://line.me/R/share?text=${encodeURIComponent(shareText)}` }
+        }
+      ]
     }
   };
 
   return {
     type: "flex",
-    altText: `${city} · AQI ${aqi} · ${band.level}`,
-    contents: bubble,
-    quickReply: LOCATION_QUICK_REPLY
+    altText: summary,
+    contents: bubble
   };
 }
 
@@ -227,7 +255,7 @@ async function handleLocation(event) {
       await reply(event.replyToken, [{
         type: "text",
         text: "Sorry, I couldn't get air quality for that spot right now. Please try again in a moment.",
-        quickReply: LOCATION_QUICK_REPLY
+        ...(event.source?.type === "user" ? { quickReply: LOCATION_QUICK_REPLY } : {})
       }]);
     } catch (replyError) {
       console.error("Fallback reply failed:", replyError.response?.data || replyError.message);
