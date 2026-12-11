@@ -28,32 +28,32 @@ const LOCATION_QUICK_REPLY = {
 // US EPA AQI bands. `max` is inclusive.
 const AQI_LEVELS = [
   {
-    max: 50, level: "Good", bgColor: "#a8e05f", badgeText: "#1f1f1f",
+    max: 50, level: "Good", bgColor: "#a8e05f", textColor: "#1f1f1f",
     maskUrl: "https://ipgu.net/mask/ic-face-green.png",
     advice: "Air quality is great. Enjoy your time outdoors."
   },
   {
-    max: 100, level: "Moderate", bgColor: "#fdd74b", badgeText: "#1f1f1f",
+    max: 100, level: "Moderate", bgColor: "#fdd74b", textColor: "#1f1f1f",
     maskUrl: "https://ipgu.net/mask/ic-face-yellow.png",
     advice: "Air is acceptable. Unusually sensitive people should limit long outdoor activity."
   },
   {
-    max: 150, level: "Unhealthy for Sensitive Groups", bgColor: "#fe9b57", badgeText: "#1f1f1f",
+    max: 150, level: "Unhealthy for Sensitive Groups", bgColor: "#fe9b57", textColor: "#1f1f1f",
     maskUrl: "https://ipgu.net/mask/ic-face-orange.png",
     advice: "Children, older adults and people with asthma should reduce time outdoors."
   },
   {
-    max: 200, level: "Unhealthy", bgColor: "#fe6a69", badgeText: "#1f1f1f",
+    max: 200, level: "Unhealthy", bgColor: "#fe6a69", textColor: "#1f1f1f",
     maskUrl: "https://ipgu.net/mask/ic-face-red.png",
     advice: "Wear an N95 mask outdoors and keep windows closed. Run an air purifier if you have one."
   },
   {
-    max: 300, level: "Very Unhealthy", bgColor: "#a97abc", badgeText: "#ffffff",
+    max: 300, level: "Very Unhealthy", bgColor: "#a97abc", textColor: "#ffffff",
     maskUrl: "https://ipgu.net/mask/ic-face-purple.png",
     advice: "Avoid outdoor activity. Wear an N95 mask if you must go out."
   },
   {
-    max: Infinity, level: "Hazardous", bgColor: "#a87383", badgeText: "#ffffff",
+    max: Infinity, level: "Hazardous", bgColor: "#a87383", textColor: "#ffffff",
     maskUrl: "https://ipgu.net/mask/ic-face-purple.png",
     advice: "Health alert: stay indoors with windows closed and an air purifier running."
   }
@@ -143,8 +143,19 @@ function buildAqiMessage(data) {
   const shareText = `Air quality in ${city}: US AQI ${aqi} (${band.level}). ${band.advice}`;
   const details = [pollutant, `💧${humidity}%`, `💨${wind} m/s`].filter(Boolean).join(" · ");
 
+  // The whole card takes the AQI color. Secondary text and lines reuse the text color with
+  // transparency (#RRGGBBAA), so they stay readable on every band, light or dark.
+  const text = band.textColor;
+  const muted = `${text}b3`;
+  const faint = `${text}40`;
+  const linkButton = (label, uri) => ({ type: "button", style: "link", height: "sm", color: text, action: { type: "uri", label, uri } });
+
   const bubble = {
     type: "bubble",
+    styles: {
+      body: { backgroundColor: band.bgColor },
+      footer: { backgroundColor: band.bgColor, separator: true, separatorColor: faint }
+    },
     body: {
       type: "box",
       layout: "vertical",
@@ -160,15 +171,15 @@ function buildAqiMessage(data) {
               layout: "vertical",
               flex: 1,
               contents: [
-                { type: "text", text: city, weight: "bold", size: "xl", color: "#1f1f1f", wrap: true },
-                ...(subtitle ? [{ type: "text", text: subtitle, size: "xs", color: "#8a8a8a", wrap: true }] : [])
+                { type: "text", text: city, weight: "bold", size: "xl", color: text, wrap: true },
+                ...(subtitle ? [{ type: "text", text: subtitle, size: "xs", color: muted, wrap: true }] : [])
               ]
             },
             {
               type: "text",
               text: `${getWeatherEmoji(weatherCode)} ${temperature}°C`,
               size: "lg",
-              color: "#1f1f1f",
+              color: text,
               flex: 0,
               margin: "md"
             }
@@ -178,33 +189,30 @@ function buildAqiMessage(data) {
           type: "box",
           layout: "horizontal",
           margin: "xl",
-          paddingAll: "16px",
-          cornerRadius: "12px",
-          backgroundColor: band.bgColor,
           alignItems: "center",
           contents: [
-            { type: "image", url: band.maskUrl, size: "64px", flex: 0 },
+            { type: "image", url: band.maskUrl, size: "80px", flex: 0 },
             {
               type: "box",
               layout: "vertical",
               paddingStart: "16px",
               contents: [
-                { type: "text", text: `${aqi}`, size: "4xl", weight: "bold", color: band.badgeText },
-                { type: "text", text: `US AQI · ${band.level}`, size: "sm", color: band.badgeText, wrap: true }
+                { type: "text", text: `${aqi}`, size: "5xl", weight: "bold", color: text },
+                { type: "text", text: `US AQI · ${band.level}`, size: "sm", weight: "bold", color: text, wrap: true }
               ]
             }
           ]
         },
-        { type: "text", text: band.advice, size: "sm", color: "#555555", wrap: true, margin: "lg" },
-        { type: "separator", margin: "lg" },
+        { type: "text", text: band.advice, size: "sm", color: text, wrap: true, margin: "xl" },
+        { type: "separator", margin: "lg", color: faint },
         {
           type: "box",
           layout: "horizontal",
           margin: "md",
           contents: [
-            { type: "text", text: details, size: "xxs", color: "#8a8a8a", flex: 3, wrap: true },
+            { type: "text", text: details, size: "xxs", color: muted, flex: 3, wrap: true },
             ...(updated
-              ? [{ type: "text", text: `Updated ${updated}`, size: "xxs", color: "#8a8a8a", align: "end", flex: 2 }]
+              ? [{ type: "text", text: `Updated ${updated}`, size: "xxs", color: muted, align: "end", flex: 2 }]
               : [])
           ]
         }
@@ -212,25 +220,13 @@ function buildAqiMessage(data) {
     },
     footer: {
       type: "box",
-      // Stacked so the location button gets the full card width and its label fits on small phones.
+      // Plain text buttons, stacked so "Check your location" always has the full card width.
       layout: "vertical",
-      spacing: "xs",
-      paddingAll: "12px",
+      spacing: "none",
+      paddingAll: "8px",
       contents: [
-        {
-          type: "button",
-          style: "primary",
-          color: "#06c755",
-          height: "sm",
-          action: { type: "uri", label: "📍 Check your location", uri: SHARE_LOCATION_URI }
-        },
-        {
-          type: "button",
-          style: "link",
-          color: "#06c755",
-          height: "sm",
-          action: { type: "uri", label: "Share", uri: `https://line.me/R/share?text=${encodeURIComponent(shareText)}` }
-        }
+        linkButton("📍 Check your location", SHARE_LOCATION_URI),
+        linkButton("Share", `https://line.me/R/share?text=${encodeURIComponent(shareText)}`)
       ]
     }
   };
