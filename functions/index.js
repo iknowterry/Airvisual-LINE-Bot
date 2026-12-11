@@ -148,7 +148,16 @@ function buildAqiMessage(data) {
   const text = band.textColor;
   const muted = `${text}b3`;
   const faint = `${text}40`;
-  const linkButton = (label, uri) => ({ type: "button", style: "link", height: "sm", color: text, action: { type: "uri", label, uri } });
+  // Flex buttons have a fixed, large font, so the footer uses small tappable text instead.
+  // The padded box keeps the tap area comfortable even though the label is small.
+  const textLink = (label, uri) => ({
+    type: "box",
+    layout: "vertical",
+    flex: 0,
+    paddingAll: "8px",
+    action: { type: "uri", label, uri },
+    contents: [{ type: "text", text: label, size: "sm", color: muted, weight: "bold" }]
+  });
 
   const bubble = {
     type: "bubble",
@@ -220,13 +229,15 @@ function buildAqiMessage(data) {
     },
     footer: {
       type: "box",
-      // Plain text buttons, stacked so "Check your location" always has the full card width.
-      layout: "vertical",
-      spacing: "none",
-      paddingAll: "8px",
+      layout: "horizontal",
+      justifyContent: "center",
+      alignItems: "center",
+      spacing: "md",
+      paddingAll: "6px",
       contents: [
-        linkButton("📍 Check your location", SHARE_LOCATION_URI),
-        linkButton("Share", `https://line.me/R/share?text=${encodeURIComponent(shareText)}`)
+        textLink("📍 Check your location", SHARE_LOCATION_URI),
+        { type: "text", text: "·", size: "sm", color: muted, flex: 0 },
+        textLink("Share", `https://line.me/R/share?text=${encodeURIComponent(shareText)}`)
       ]
     }
   };
