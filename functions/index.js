@@ -21,9 +21,10 @@ const HTTP_TIMEOUT_MS = 8000;
 const SHARE_LOCATION_URI = "https://line.me/R/nv/location/";
 
 // Quick reply button that opens LINE's location picker. Used only in one-on-one chats.
-const LOCATION_QUICK_REPLY = {
-  items: [{ type: "action", action: { type: "location", label: "📍 Check location" } }]
-};
+// LINE limits quick reply labels to 20 characters.
+const locationQuickReply = (label) => ({
+  items: [{ type: "action", action: { type: "location", label } }]
+});
 
 // US EPA AQI bands. `max` is inclusive.
 const AQI_LEVELS = [
@@ -58,6 +59,42 @@ const AQI_LEVELS = [
     advice: "Health alert: stay indoors with windows closed and an air purifier running."
   }
 ];
+
+// Text in each supported language. `levels` and `advice` follow the order of AQI_LEVELS.
+// Users whose LINE app is set to Thai get Thai; everyone else gets English.
+const TEXT = {
+  en: {
+    levels: AQI_LEVELS.map((band) => band.level),
+    advice: AQI_LEVELS.map((band) => band.advice),
+    updated: "Updated",
+    checkLocation: "📍 Check your location",
+    share: "Share",
+    shareText: (city, aqi, level, advice) => `Air quality in ${city}: US AQI ${aqi} (${level}). ${advice}`,
+    prompt: "Send me your location and I'll check the air quality there.",
+    sendLocation: "📍 Send location",
+    error: "Sorry, I couldn't get air quality for that spot right now. Please try again in a moment.",
+    retryLocation: "📍 Check location"
+  },
+  th: {
+    levels: ["ดี", "ปานกลาง", "เริ่มมีผลต่อกลุ่มเสี่ยง", "มีผลต่อสุขภาพ", "มีผลต่อสุขภาพมาก", "อันตราย"],
+    advice: [
+      "คุณภาพอากาศดี ทำกิจกรรมกลางแจ้งได้ตามปกติ",
+      "คุณภาพอากาศพอใช้ ผู้ที่ไวต่อมลพิษควรลดกิจกรรมกลางแจ้งที่ใช้เวลานาน",
+      "เด็ก ผู้สูงอายุ และผู้ป่วยโรคหอบหืด ควรลดเวลาอยู่กลางแจ้ง",
+      "ควรสวมหน้ากาก N95 เมื่ออยู่กลางแจ้ง ปิดหน้าต่าง และเปิดเครื่องฟอกอากาศถ้ามี",
+      "หลีกเลี่ยงกิจกรรมกลางแจ้ง ถ้าจำเป็นต้องออกไปข้างนอกควรสวมหน้ากาก N95",
+      "เตือนภัยสุขภาพ: อยู่ในอาคาร ปิดหน้าต่าง และเปิดเครื่องฟอกอากาศ"
+    ],
+    updated: "อัปเดต",
+    checkLocation: "📍 เช็กตำแหน่งของคุณ",
+    share: "แชร์",
+    shareText: (city, aqi, level, advice) => `คุณภาพอากาศที่ ${city}: US AQI ${aqi} (${level}) ${advice}`,
+    prompt: "ส่งตำแหน่งของคุณมา แล้วจะบอกคุณภาพอากาศตรงนั้นให้",
+    sendLocation: "📍 ส่งตำแหน่ง",
+    error: "ขออภัย ตอนนี้ดึงข้อมูลคุณภาพอากาศของตำแหน่งนี้ไม่ได้ ลองใหม่อีกครั้งนะ",
+    retryLocation: "📍 เช็กตำแหน่ง"
+  }
+};
 
 const POLLUTANT_NAMES = { p2: "PM2.5", p1: "PM10", o3: "Ozone", n2: "NO₂", s2: "SO₂", co: "CO" };
 
@@ -114,6 +151,22 @@ async function startLoading(source) {
   }
 }
 
+// Picks "th" or "en" from the user's LINE app language. The profile only works for users
+// who added the bot as a friend, and may leave out `language`; anything else falls back to English.
+async function getLanguage(source) {
+  if (!source?.userId) return "en";
+  try {
+    const response = await axios.get(`https://api.line.me/v2/bot/profile/${encodeURIComponent(source.userId)}`, {
+      headers: LINE_HEADER,
+      timeout: HTTP_TIMEOUT_MS
+    });
+    return response.data?.language?.toLowerCase().startsWith("th") ? "th" : "en";
+  } catch (error) {
+    console.warn("Profile lookup failed, using English:", error.response?.status || error.message);
+    return "en";
+  }
+}
+
 async function reply(replyToken, messages) {
   await axios.post(
     `${LINE_MESSAGING_API}/reply`,
@@ -130,17 +183,21 @@ async function fetchNearestCity(latitude, longitude) {
   return response.data.data;
 }
 
-function buildAqiMessage(data) {
+function buildAqiMessage(data, lang = "en") {
+  const t = TEXT[lang] || TEXT.en;
   const { city, state, country } = data;
   const aqi = data.current.pollution.aqius;
   const pollutant = POLLUTANT_NAMES[data.current.pollution.mainus] || "";
   const { tp: temperature, hu: humidity, ws: wind, ic: weatherCode } = data.current.weather;
   const band = getAqiLevel(aqi);
+  const bandIndex = AQI_LEVELS.indexOf(band);
+  const level = t.levels[bandIndex];
+  const advice = t.advice[bandIndex];
   const updated = formatTime(data.current.pollution.ts);
 
   const subtitle = [state, country].filter((part) => part && part !== city).join(", ");
-  const summary = `${city} · AQI ${aqi} · ${band.level}`;
-  const shareText = `Air quality in ${city}: US AQI ${aqi} (${band.level}). ${band.advice}`;
+  const summary = `${city} · AQI ${aqi} · ${level}`;
+  const shareText = t.shareText(city, aqi, level, advice);
   const details = [pollutant, `💧${humidity}%`, `💨${wind} m/s`].filter(Boolean).join(" · ");
 
   // The whole card takes the AQI color. Secondary text and lines reuse the text color with
@@ -207,12 +264,12 @@ function buildAqiMessage(data) {
               paddingStart: "16px",
               contents: [
                 { type: "text", text: `${aqi}`, size: "5xl", weight: "bold", color: text },
-                { type: "text", text: `US AQI · ${band.level}`, size: "sm", weight: "bold", color: text, wrap: true }
+                { type: "text", text: `US AQI · ${level}`, size: "sm", weight: "bold", color: text, wrap: true }
               ]
             }
           ]
         },
-        { type: "text", text: band.advice, size: "sm", color: text, wrap: true, margin: "xl" },
+        { type: "text", text: advice, size: "sm", color: text, wrap: true, margin: "xl" },
         { type: "separator", margin: "lg", color: faint },
         {
           type: "box",
@@ -221,7 +278,7 @@ function buildAqiMessage(data) {
           contents: [
             { type: "text", text: details, size: "xxs", color: muted, flex: 3, wrap: true },
             ...(updated
-              ? [{ type: "text", text: `Updated ${updated}`, size: "xxs", color: muted, align: "end", flex: 2 }]
+              ? [{ type: "text", text: `${t.updated} ${updated}`, size: "xxs", color: muted, align: "end", flex: 2 }]
               : [])
           ]
         }
@@ -235,9 +292,9 @@ function buildAqiMessage(data) {
       spacing: "md",
       paddingAll: "6px",
       contents: [
-        textLink("📍 Check your location", SHARE_LOCATION_URI),
+        textLink(t.checkLocation, SHARE_LOCATION_URI),
         { type: "text", text: "·", size: "sm", color: muted, flex: 0 },
-        textLink("Share", `https://line.me/R/share?text=${encodeURIComponent(shareText)}`)
+        textLink(t.share, `https://line.me/R/share?text=${encodeURIComponent(shareText)}`)
       ]
     }
   };
@@ -251,18 +308,25 @@ function buildAqiMessage(data) {
 
 async function handleLocation(event) {
   const { latitude, longitude } = event.message;
+  // Start the language lookup right away; it never throws, so the error reply can use it too.
+  const langPromise = getLanguage(event.source);
   try {
-    const [data] = await Promise.all([fetchNearestCity(latitude, longitude), startLoading(event.source)]);
-    const message = buildAqiMessage(data);
+    const [data, lang] = await Promise.all([
+      fetchNearestCity(latitude, longitude),
+      langPromise,
+      startLoading(event.source)
+    ]);
+    const message = buildAqiMessage(data, lang);
     console.log("Serving AQI:", latitude, longitude, data.city, data.current.pollution.aqius);
     await reply(event.replyToken, [message]);
   } catch (error) {
     console.error("AQI request failed:", error.response?.data || error.message);
     try {
+      const t = TEXT[await langPromise];
       await reply(event.replyToken, [{
         type: "text",
-        text: "Sorry, I couldn't get air quality for that spot right now. Please try again in a moment.",
-        ...(event.source?.type === "user" ? { quickReply: LOCATION_QUICK_REPLY } : {})
+        text: t.error,
+        ...(event.source?.type === "user" ? { quickReply: locationQuickReply(t.retryLocation) } : {})
       }]);
     } catch (replyError) {
       console.error("Fallback reply failed:", replyError.response?.data || replyError.message);
@@ -272,12 +336,11 @@ async function handleLocation(event) {
 
 async function handlePrompt(event) {
   try {
+    const t = TEXT[await getLanguage(event.source)];
     await reply(event.replyToken, [{
       type: "text",
-      text: "Send me your location and I'll check the air quality there.",
-      quickReply: {
-        items: [{ type: "action", action: { type: "location", label: "📍 Send location" } }]
-      }
+      text: t.prompt,
+      quickReply: locationQuickReply(t.sendLocation)
     }]);
   } catch (error) {
     console.error("Prompt reply failed:", error.response?.data || error.message);
@@ -314,4 +377,4 @@ exports.LineBotReply = functions.region("asia-east2").https.onRequest(async (req
 });
 
 // Exposed for local tests.
-exports._internal = { buildAqiMessage, getAqiLevel, getWeatherEmoji, isValidSignature };
+exports._internal = { buildAqiMessage, getAqiLevel, getLanguage, getWeatherEmoji, isValidSignature, TEXT };
